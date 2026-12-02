@@ -1,0 +1,46 @@
+name: Codex OIDC smoke test
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  smoke:
+    if: >-
+      github.repository == 'ee-oai/oidc-test' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '282066732' &&
+      github.triggering_actor == 'ee-oai'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Require a disposable runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo '::error::The drop-sudo strategy requires a disposable runner for this test.'
+          exit 1
+
+      - name: Send a read-only request with GitHub OIDC
+        id: codex
+        uses: ee-oai/codex-action@e2eb8a3a8277b44f08b758b3b709ad6a8fa7949e
+        with:
+          codex-version: '0.172.0'
+          github-oidc: 'true'
+          identity-provider-id: ${{ secrets.OPENAI_IDENTITY_PROVIDER_ID }}
+          service-account-id: ${{ secrets.OPENAI_SERVICE_ACCOUNT_ID }}
+          oidc-audience: https://api.openai.com
+          permission-profile: ':read-only'
+          model: ${{ vars.OPENAI_SMOKE_MODEL }}
+          effort: low
+          prompt: 'Reply with exactly OIDC_OK. Do not use tools or read files.'
+
+      - name: Verify the response
+        env:
+          RESPONSE: ${{ steps.codex.outputs.final-message }}
+        shell: bash
+        run: |
+          if [[ "$RESPONSE" != OIDC_OK ]]; then
+            echo '::error::Codex did not return the expected smoke test response.'
+            exit 1
+          fi
+          echo 'Codex returned OIDC_OK through GitHub OIDC.'
