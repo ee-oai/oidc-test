@@ -22,7 +22,7 @@ jobs:
 
       - name: Send a read-only request with GitHub OIDC
         id: codex
-        uses: ee-oai/codex-action@e2eb8a3a8277b44f08b758b3b709ad6a8fa7949e
+        uses: ee-oai/codex-action@62aad93457d18350802c8fefbfcd7371018e42bd
         with:
           codex-version: '0.172.0'
           github-oidc: 'true'
