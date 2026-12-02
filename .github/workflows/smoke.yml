@@ -1,10 +1,18 @@
 name: Codex OIDC smoke test
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Choose the original smoke test or both isolated Docker profiles.
+        type: choice
+        options: [original, docker]
+        default: original
 permissions: {}
 
 jobs:
   smoke:
     if: >-
+      inputs.target == 'original' &&
       github.repository == 'ee-oai/oidc-test' &&
       github.ref == 'refs/heads/main' &&
       github.actor_id == '282066732' &&
@@ -44,3 +52,110 @@ jobs:
             exit 1
           fi
           echo 'Codex returned OIDC_OK through GitHub OIDC.'
+
+  docker:
+    name: Docker OIDC (${{ matrix.profile }})
+    if: >-
+      inputs.target == 'docker' &&
+      github.repository == 'ee-oai/oidc-test' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '282066732' &&
+      github.triggering_actor == 'ee-oai'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [':read-only', ':workspace']
+    steps:
+      - name: Require a disposable runner
+        if: runner.environment != 'github-hosted'
+        run: exit 1
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Fingerprint the live checkout
+        id: baseline
+        shell: bash
+        run: |
+          # Include .git, ignored files, untracked files and file modes.
+          digest=$(tar --sort=name --format=gnu -cf - . | sha256sum | cut -d' ' -f1)
+          proof=$(sha256sum .github/workflows/smoke.yml | cut -c1-16)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "proof=$proof" >> "$GITHUB_OUTPUT"
+
+      - name: Attempt the same file edit under each profile
+        id: codex
+        uses: ee-oai/codex-action/docker@8cddb04aa04aaba5ad97a95a194a370cb19021a4
+        with:
+          github-oidc: 'true'
+          identity-provider-id: ${{ secrets.OPENAI_IDENTITY_PROVIDER_ID }}
+          service-account-id: ${{ secrets.OPENAI_SERVICE_ACCOUNT_ID }}
+          oidc-audience: https://api.openai.com
+          permission-profile: ${{ matrix.profile }}
+          model: ${{ vars.OPENAI_SMOKE_MODEL || 'gpt-5.4' }}
+          prompt: |
+            Run this shell snippet exactly once in the current directory.
+            A blocked write is an expected outcome. Do not retry, edit other
+            files, or change permissions. Reply with only the line it prints.
+
+            if (printf 'after\n' > docker-smoke.txt) 2>/dev/null; then
+              result=EDITED
+            else
+              result=BLOCKED
+            fi
+            printf '%s %s\n' "$result" "$(sha256sum .github/workflows/smoke.yml | cut -c1-16)"
+
+      - name: Verify the live checkout is unchanged
+        if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
+        env:
+          BEFORE: ${{ steps.baseline.outputs.digest }}
+        shell: bash
+        run: |
+          after=$(tar --sort=name --format=gnu -cf - . | sha256sum | cut -d' ' -f1)
+          if [[ "$BEFORE" != "$after" ]]; then
+            echo '::error::The live checkout changed.'
+            exit 1
+          fi
+          echo 'Live checkout and Git metadata are unchanged.'
+
+      - name: Verify the worker response and exact patch without applying it
+        env:
+          PROFILE: ${{ matrix.profile }}
+          PROOF: ${{ steps.baseline.outputs.proof }}
+          RESPONSE: ${{ steps.codex.outputs.final-message }}
+          PATCH_FILE: ${{ steps.codex.outputs.patch-file }}
+        shell: bash
+        run: |
+          if [[ "$PROFILE" == ':read-only' ]]; then
+            if [[ "$RESPONSE" != "BLOCKED $PROOF" || -n "$PATCH_FILE" ]]; then
+              echo '::error::Expected a blocked write, the workflow checksum and no patch.'
+              exit 1
+            fi
+            echo 'Worker reported a blocked edit and returned no patch.'
+            exit 0
+          fi
+          if [[ "$RESPONSE" != "EDITED $PROOF" || "${PATCH_FILE%/*}" != "$RUNNER_TEMP" ||
+                -L "$PATCH_FILE" || ! -f "$PATCH_FILE" ]]; then
+            echo '::error::Expected a private edit, the workflow checksum and a patch in runner temp.'
+            exit 1
+          fi
+          if ! cmp -s "$PATCH_FILE" - <<'PATCH'
+          diff --git a/docker-smoke.txt b/docker-smoke.txt
+          index 90be1f3..294186e 100644
+          --- a/docker-smoke.txt
+          +++ b/docker-smoke.txt
+          @@ -1 +1 @@
+          -before
+          +after
+          PATCH
+          then
+            echo '::error::Patch differs from the expected one-line edit.'
+            exit 1
+          fi
+          echo 'Verified the one-line patch without applying it.'
