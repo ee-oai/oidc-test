@@ -91,7 +91,7 @@ jobs:
 
       - name: Attempt the same file edit under each profile
         id: codex
-        uses: ee-oai/codex-action/docker@8cddb04aa04aaba5ad97a95a194a370cb19021a4
+        uses: ee-oai/codex-action/docker@0895a93119b5dd079aa63b8268b2204b02f1fe9e
         with:
           github-oidc: 'true'
           identity-provider-id: ${{ secrets.OPENAI_IDENTITY_PROVIDER_ID }}
